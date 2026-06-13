@@ -1,4 +1,4 @@
-from . jupyter import JupyterProcessor, IPythonProcessor
+from .jupyter import JupyterProcessor, IPythonProcessor
 
 class PwebProcessors(object):
     """Lists available input formats"""

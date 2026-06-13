@@ -12,7 +12,7 @@ import os
 import pweave
 try:
     from tests._frameworkForTests import RegressionTest
-except:
+except ImportError:
     from _frameworkForTests import RegressionTest
 
 class WeaveTest(RegressionTest):

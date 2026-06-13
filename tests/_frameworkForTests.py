@@ -53,9 +53,8 @@ class RegressionTest(ParametricTests):
                                             filename))
 
     def contentOf(self, filename):
-        fh = open(self.absPathTo(filename))
-        content = fh.read()
-        fh.close()
+        with open(self.absPathTo(filename)) as fh:
+            content = fh.read()
         return content
 
     def removeFile(self, name):

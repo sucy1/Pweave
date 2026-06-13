@@ -4,7 +4,6 @@ from subprocess import Popen, PIPE
 import base64
 import sys
 import os
-import io
 import html
 from nbconvert import filters
 
@@ -86,7 +85,7 @@ class PwebMDtoHTMLFormatter(PwebHTMLFormatter):
         theme_css = ""
         try:
             theme_css += getattr(themes, self.theme)
-        except:
+        except AttributeError:
             print("Can't find requested theme. Using Skeleton")
             theme_css += getattr(themes, "skeleton")
 
@@ -162,7 +161,7 @@ class PwebPandocMDtoHTMLFormatter(PwebMDtoHTMLFormatter):
             chunk = self.parsetitle(chunk)
         try:
             pandoc = Popen(["pandoc", "--mathjax", "-t", "html", "-f", "markdown"], stdin=PIPE, stdout=PIPE)
-        except:
+        except FileNotFoundError:
             sys.stderr.write("ERROR: Can't find pandoc")
             raise
         pandoc.stdin.write(chunk['content'].encode('utf-8'))
@@ -253,7 +252,7 @@ class PwebPandoctoTexFormatter(PwebTexPygmentsFormatter):
             chunk = self.parsetitle(chunk)
         try:
             pandoc = Popen(["pandoc", "-R", "-t", "latex", "-f", "markdown"], stdin=PIPE, stdout=PIPE)
-        except:
+        except FileNotFoundError:
             sys.stderr.write("ERROR: Can't find pandoc")
             raise
         pandoc.stdin.write(chunk['content'].encode('utf-8'))

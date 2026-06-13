@@ -101,7 +101,7 @@ def publish(file, doc_format="html", theme="skeleton", latex_engine="pdflatex",
         try:
             latex = Popen([latex_engine, doc.sink], stdin=PIPE, stdout=PIPE)
             print("Running " + latex_engine + "...")
-        except:
+        except FileNotFoundError:
             print("Can't find " + latex_engine + ", no pdf produced!")
             return
         x = latex.communicate()[0].decode('utf-8')

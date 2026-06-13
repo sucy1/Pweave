@@ -4,15 +4,15 @@ import base64
 import copy
 from nbconvert import filters
 
-# Pweave output formatters
+
 class PwebFormatter(object):
     """Base class for all not-notebook formatters"""
 
-    def __init__(self, executed, *, kernel = "python3", language = "python",
-                 mimetype = None, source = None, theme = None,
-                 figdir = "figures", wd = "."):
+    def __init__(self, executed, *, kernel="python3", language="python",
+                 mimetype=None, source=None, theme=None,
+                 figdir="figures", wd="."):
 
-        self.mimetypes = [] #other supported mimetypes than text/plain
+        self.mimetypes = []  # other supported mimetypes than text/plain
         self.executed = executed
         self.figdir = figdir
         self.wd = wd
@@ -20,19 +20,56 @@ class PwebFormatter(object):
         self.theme = theme
         self.language = language
 
-        #To be set in child classess
+        # To be set in child classes
         self.file_ext = None
         self.header = None
         self.footer = None
 
-
         self.wrapper = textwrap.TextWrapper(subsequent_indent="", break_long_words=False)
 
-        self.mime_extensions = {"application/pdf" : "pdf",
-                                "image/png" : "png",
-                                "image/jpg" : "jpg"}
+        # Extensible mapping of MIME types to file extensions for figure saving.
+        # Subclasses can add entries to support additional output formats.
+        self.mime_extensions = {
+            "application/pdf": "pdf",
+            "image/png": "png",
+            "image/jpg": "jpg",
+            "image/jpeg": "jpeg",
+            "image/svg+xml": "svg",
+            "image/gif": "gif",
+            "application/vnd.vegalite.v2+json": "vl.json",
+            "application/vnd.vega.v3+json": "vg.json",
+        }
+
+        # Extensible mapping of MIME types to custom render functions.
+        # Each renderer takes (data, chunk) and returns a formatted string.
+        # Subclasses can extend this to support additional output types.
+        self.mime_renderers = {
+            "application/javascript": self._render_javascript,
+            "text/html": self._render_html,
+        }
+
         self.initformat()
         self._fillformatdict()
+
+    def _render_javascript(self, data, chunk):
+        """Render JavaScript output as a script tag."""
+        return "\n<script>%s</script>" % data
+
+    def _render_html(self, data, chunk):
+        """Render raw HTML output."""
+        return "\n" + data
+
+    def _render_mimetype(self, mimetype, data, chunk):
+        """Dispatch rendering for a given mimetype.
+
+        Checks self.mime_renderers first for a custom handler,
+        otherwise returns the data with a leading newline.
+        This method provides the extension point for adding new
+        output format support.
+        """
+        if mimetype in self.mime_renderers:
+            return self.mime_renderers[mimetype](data, chunk)
+        return "\n" + data
 
 
     def initformat(self):
@@ -88,9 +125,8 @@ class PwebFormatter(object):
                     fig_name, include_name = self.get_figname(chunk, i, mimetype)
                     figs.append(include_name)
                     bfig = base64.b64decode(out["data"][mimetype])
-                    f = open(fig_name, "wb")
-                    f.write(bfig)
-                    f.close()
+                    with open(fig_name, "wb") as f:
+                        f.write(bfig)
                     i += 1
                     break
 
@@ -119,13 +155,12 @@ class PwebFormatter(object):
         if out["output_type"] == "stream":
             return self.render_text(out["text"], chunk)
 
+        # Check custom mime renderers and supported mimetypes
         for mimetype in self.mimetypes:
             if mimetype in out["data"]:
-                if mimetype == "application/javascript":
-                    return ("\n<script>" + out["data"][mimetype] + "</script>")
-                else:
-                    return("\n" + out["data"][mimetype])
-        #Return nothing if data is shown as figure
+                return self._render_mimetype(mimetype, out["data"][mimetype], chunk)
+
+        # Return nothing if data is shown as figure
         for mimetype in self.fig_mimetypes:
             if mimetype in out["data"]:
                 return ""

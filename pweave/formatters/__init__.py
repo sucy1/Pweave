@@ -1,8 +1,8 @@
 from .tex import PwebTexFormatter, PwebMintedFormatter, \
                  PwebTexPweaveFormatter, PwebTexPygmentsFormatter
-from .rst import  PwebRstFormatter, PwebSphinxFormatter
+from .rst import PwebRstFormatter, PwebSphinxFormatter
 from .markdown import PwebLeanpubFormatter, PwebPandocFormatter, PwebSoftCoverFormatter
-from .publish import  PwebMDtoHTMLFormatter, PwebPandocMDtoHTMLFormatter,\
+from .publish import PwebMDtoHTMLFormatter, PwebPandocMDtoHTMLFormatter,\
     PwebPandoctoTexFormatter, PwebHTMLFormatter
 from .jupyter_notebook import PwebNotebookFormatter
 import os
@@ -52,14 +52,25 @@ class PwebFormats(object):
 
     @staticmethod
     def guessFromExtension(ext):
-        if ext in ('.pmd', '.py'): return 'md2html'
-        if 'md' in ext: return 'markdown'
-        if 'tex' in ext: return 'texpygments'
-        if 'rst' in ext: return 'rst'
-        if 'htm' in ext: return 'html'
+        extension_map = {
+            ".pmd": "md2html",
+            ".py": "md2html",
+            ".md": "markdown",
+            ".markdown": "markdown",
+            ".mdw": "markdown",
+            ".tex": "texpygments",
+            ".texw": "texpygments",
+            ".rst": "rst",
+            ".rstw": "rst",
+            ".htm": "html",
+            ".html": "html",
+            ".htmlw": "html",
+        }
+        if ext in extension_map:
+            return extension_map[ext]
 
         print("Can't autodetect output format, defaulting to markdown")
-        return 'markdown'
+        return "markdown"
 
     @classmethod
     def shortformats(cls):

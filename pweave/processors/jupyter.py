@@ -133,9 +133,9 @@ class JupyterProcessor(PwebProcessorBase):
     def loadstring(self, code_str, **kwargs):
         return self.run_cell(code_str)
 
-    #Yes same format for compatibility even if term is not implemented
+    # Term mode not fully implemented for generic Jupyter; return source as-is
     def loadterm(self, code_str, **kwargs):
-        return((sources, self.run_cell(code_str)))
+        return ([code_str], self.run_cell(code_str))
 
     #TODO add support for "rich" output
     #Requires storing the results for formatter

@@ -9,36 +9,77 @@ from urllib import request, parse
 
 
 def read_file_or_url(source):
-    """
-    Try to open path as a file, and if its fails open it as url.
-    """
-    try:
-        codefile = io.open(source, 'r', encoding='utf-8')
-        contents = codefile.read()
-        codefile.close()
-    except IOError:
-        r = request.urlopen(source)
-        contents = r.read().decode("utf-8")
-        r.close()
-
+    """Read content from a file path or URL."""
+    parsed_url = parse.urlparse(source)
+    if parsed_url.scheme in ("http", "https"):
+        try:
+            r = request.urlopen(source)
+            contents = r.read().decode("utf-8")
+            r.close()
+        except (request.URLError, ValueError) as e:
+            raise IOError("Failed to fetch URL '%s': %s" % (source, e))
+    else:
+        try:
+            with io.open(source, "r", encoding="utf-8") as f:
+                contents = f.read()
+        except FileNotFoundError:
+            raise FileNotFoundError("Input file not found: '%s'" % source)
     return contents
 
-class PwebReader(object):
-    """Reads and parses Pweb documents"""
 
-    # regex that matches beginning of code block
-    code_begin = r"^<<(.*?)>>=\s*$"
-    doc_begin = r"^@$"
+def _parse_option_string(optstring):
+    """Parse a chunk option string into a dictionary.
+
+    Shared logic used by both PwebReader and PwebScriptReader.
+    """
+    # Aliases for False and True to conform with Sweave syntax
+    FALSE = False
+    TRUE = True
+
+    if not optstring.strip():
+        return {"option_string": ""}
+
+    # First option can be a name/label
+    if optstring.split(",")[0].find("=") == -1:
+        splitted = optstring.split(",")
+        splitted[0] = 'name = "%s"' % splitted[0]
+        optstring = ",".join(splitted)
+
+    opt_scope = {"__builtins__": {}, "FALSE": False, "TRUE": True, "True": True, "False": False}
+    try:
+        exec("chunkoptions = dict(" + optstring + ")", opt_scope)
+    except SyntaxError as e:
+        raise ValueError(
+            "Invalid chunk option syntax: %s\n  Error: %s" % (optstring, e)
+        )
+    except (NameError, TypeError) as e:
+        raise ValueError(
+            "Invalid chunk option value: %s\n  Error: %s" % (optstring, e)
+        )
+    chunkoptions = opt_scope["chunkoptions"]
+    chunkoptions["option_string"] = optstring
+
+    if "label" in chunkoptions:
+        chunkoptions["name"] = chunkoptions["label"]
+
+    return chunkoptions
+
+
+class PwebReaderBase(object):
+    """Base class for all Pweave readers.
+
+    Provides shared initialization, option parsing, chunk construction
+    helpers, and parse state management. Subclasses only need to implement
+    their own regex matching logic and parse loop.
+    """
 
     def __init__(self, file=None, string=None):
         self.source = file
-
-        # Get input from string or
         if file is not None:
             self.rawtext = read_file_or_url(self.source)
         else:
             self.rawtext = string
-        self.state = "doc"  # Initial state of document
+        self.state = "doc"  # Default initial state; subclasses may override
 
     def getparsed(self):
         return copy.deepcopy(self.parsed)
@@ -49,6 +90,56 @@ class PwebReader(object):
             self.n_emptylines += 1
         else:
             self.n_emptylines = 0
+
+    def _init_parse_state(self):
+        """Initialize common parse state. Returns a dict of state variables."""
+        self.n_emptylines = 0
+        self.lineNo = 0
+        return {
+            "read": "",
+            "chunks": [],
+            "codeN": 1,
+            "docN": 1,
+            "opts": {"option_string": ""},
+        }
+
+    def _make_doc_chunk(self, content, number, start_line=None):
+        """Create a documentation chunk dict."""
+        chunk = {"type": "doc", "content": content, "number": number}
+        if start_line is not None:
+            chunk["start_line"] = start_line
+        return chunk
+
+    def _make_code_chunk(self, content, number, options, start_line=None):
+        """Create a code chunk dict."""
+        chunk = {
+            "type": "code",
+            "content": "\n" + content.rstrip(),
+            "number": number,
+            "options": options,
+        }
+        if start_line is not None:
+            chunk["start_line"] = start_line
+        return chunk
+
+    def _finalize_parse(self, chunks, read, opts, codeN, docN, start_line=None):
+        """Handle the last chunk after the parse loop completes."""
+        if self.state == "code":
+            chunks.append(self._make_code_chunk(read, codeN, opts, start_line))
+        if self.state == "doc":
+            chunks.append(self._make_doc_chunk(read, docN, start_line))
+        self.parsed = chunks
+
+    def parse(self):
+        raise NotImplementedError
+
+
+class PwebReader(PwebReaderBase):
+    """Reads and parses Pweb documents in noweb format"""
+
+    # regex that matches beginning of code block
+    code_begin = r"^<<(.*?)>>=\s*$"
+    doc_begin = r"^@$"
 
     def codestart(self, line):
         if not re.match(self.code_begin, line):
@@ -64,35 +155,27 @@ class PwebReader(object):
 
     def parse(self):
         lines = self.rawtext.splitlines()
-
-        read = ""
-        chunks = []
-        codeN = 1
-        docN = 1
-        opts = {"option_string": ""}
-        self.n_emptylines = 0
-        self.lineNo = 0
+        s = self._init_parse_state()
 
         for line in lines:
             self.lineNo += 1
             (code_starts, skip) = self.codestart(line)
             if code_starts and self.state != "code":
                 self.state = "code"
-                opts = self.getoptions(line)
-                chunks.append({"type": "doc", "content": read, "number": docN, "start_line": self.lineNo})
-                docN += 1
-                read = ""
+                s["opts"] = self.getoptions(line)
+                s["chunks"].append(self._make_doc_chunk(s["read"], s["docN"], self.lineNo))
+                s["docN"] += 1
+                s["read"] = ""
                 if skip:
-                    continue  # Don't append options code
+                    continue
 
             (doc_starts, skip) = self.docstart(line)
             if doc_starts and self.state == "code":
                 self.state = "doc"
-                if read.strip() != "" or 'source' in opts:  # Don't parse empty chunks unless source is specified
-                    chunks.append({"type": "code", "content": "\n" + read.rstrip(),
-                                   "number": codeN, "options": opts, "start_line": self.lineNo})
-                codeN += 1
-                read = ""
+                if s["read"].strip() != "" or "source" in s["opts"]:
+                    s["chunks"].append(self._make_code_chunk(s["read"], s["codeN"], s["opts"], self.lineNo))
+                s["codeN"] += 1
+                s["read"] = ""
                 if skip:
                     continue
 
@@ -100,43 +183,15 @@ class PwebReader(object):
                 if hasattr(self, "strip_comments"):
                     line = self.strip_comments(line)
 
-            read += line + "\n"
+            s["read"] += line + "\n"
             self.count_emptylines(line)
 
-
-        # Handle the last chunk
-        if self.state == "code":
-            chunks.append({"type": "code", "content": "\n" + read.rstrip(),
-                           "number": codeN, "options": opts, "start_line": self.lineNo})
-        if self.state == "doc":
-            chunks.append({"type": "doc", "content": read, "number": docN})
-        self.parsed = chunks
+        self._finalize_parse(s["chunks"], s["read"], s["opts"], s["codeN"], s["docN"], self.lineNo)
 
     def getoptions(self, line):
-        # Aliases for False and True to conform with Sweave syntax
-        FALSE = False
-        TRUE = True
-
-        # Parse options from chunk to a dictionary
-        #optstring = opt.replace('<<', '').replace('>>=', '').strip()
         optstring = re.findall(self.code_begin, line)[0]
-        if not optstring.strip():
-            return {"option_string": ""}
-        # First option can be a name/label
-        if optstring.split(',')[0].find('=') == -1:
-            splitted = optstring.split(',')
-            splitted[0] = 'name = "%s"' % splitted[0]
-            optstring = ','.join(splitted)
+        return _parse_option_string(optstring)
 
-        opt_scope = {}
-        exec("chunkoptions =  dict(" + optstring + ")", opt_scope)
-        chunkoptions = opt_scope["chunkoptions"]
-        chunkoptions["option_string"] = optstring
-
-        if 'label' in chunkoptions:
-            chunkoptions['name'] = chunkoptions['label']
-
-        return chunkoptions
 
 class PwebMarkdownReader(PwebReader):
 
@@ -146,7 +201,7 @@ class PwebMarkdownReader(PwebReader):
         self.doc_begin = r"^(`|~){3,}\s*$"
 
 
-class PwebScriptReader(object):
+class PwebScriptReader(PwebReaderBase):
     """Read scripts to Pweave"""
 
     doc_line = r"(^#'.*)|(^#%%.*)|(^# %%.*)"
@@ -156,151 +211,111 @@ class PwebScriptReader(object):
     opt_start = r"(^#\+)|(^#%%\+)|(^# %%\+)"
 
     def __init__(self, file=None, string=None):
-        self.source = file
-
-        # Get input from string or
-        if file is not None:
-            self.rawtext = read_file_or_url(self.source)
-        else:
-            self.rawtext = string
-        self.state = "code"  # Initial state of document
-
-    def getparsed(self):
-        return copy.deepcopy(self.parsed)
-
-    def count_emptylines(self, line):
-        """Counts empty lines for parser, the result is stored in self.n_emptylines"""
-        if line.strip() == "":
-            self.n_emptylines += 1
-        else:
-            self.n_emptylines = 0
+        super().__init__(file, string)
+        self.state = "code"  # Script reader starts in code state
 
     def parse(self):
         lines = self.rawtext.splitlines()
-
-        read = ""
-        chunks = []
-        codeN = 1
-        docN = 1
-        opts = {"option_string": ""}
-        self.n_emptylines = 0
-        self.lineNo = 0
+        s = self._init_parse_state()
         start_line = 1
 
         for line in lines:
             self.lineNo += 1
             if re.match(self.doc_line, line) and not re.match(self.opt_line, line):
-                #line = line.replace("#' ", "", 1) #Need to fix with general!
                 line = re.sub(self.doc_start, "", line, 1)
                 if line.startswith(" "):
                     line = line.replace(" ", "", 1)
-                if self.state == "code"  and read.strip() != "":
-                    chunks.append({"type": "code", "content": "\n" + read.rstrip(),
-                                       "number": codeN, "options": opts, "start_line": start_line})
-                    codeN +=1
-                    read = ""
+                if self.state == "code" and s["read"].strip() != "":
+                    s["chunks"].append(self._make_code_chunk(s["read"], s["codeN"], s["opts"], start_line))
+                    s["codeN"] += 1
+                    s["read"] = ""
                     start_line = self.lineNo
                 self.state = "doc"
             elif re.match(self.opt_line, line):
                 start_line = self.lineNo
-                if self.state == "code" and read.strip() !="":
-                    chunks.append({"type": "code", "content": "\n" + read.rstrip(),
-                                       "number": codeN, "options": opts, "start_line": start_line})
-                    read = ""
-                    codeN +=1
-                if self.state == "doc" and read.strip() !="":
-                    if docN > 1:
-                        read = "\n" + read # Add whitespace to doc chunk. Needed for markdown output
-                    chunks.append({"type": "doc", "content": read, "number": docN, "start_line": start_line})
-                    read = ""
-                    docN +=1
-                opts = self.getoptions(line)
+                if self.state == "code" and s["read"].strip() != "":
+                    s["chunks"].append(self._make_code_chunk(s["read"], s["codeN"], s["opts"], start_line))
+                    s["read"] = ""
+                    s["codeN"] += 1
+                if self.state == "doc" and s["read"].strip() != "":
+                    content = s["read"]
+                    if s["docN"] > 1:
+                        content = "\n" + content
+                    s["chunks"].append(self._make_doc_chunk(content, s["docN"], start_line))
+                    s["read"] = ""
+                    s["docN"] += 1
+                s["opts"] = self.getoptions(line)
                 self.state = "code"
                 continue
-            elif self.state == "doc" and line.strip() != "" and read.strip() != "":
+            elif self.state == "doc" and line.strip() != "" and s["read"].strip() != "":
                 self.state = "code"
-                if docN > 1:
-                    read = "\n" + read # Add whitespace to doc chunk. Needed for markdown output
-                chunks.append({"type": "doc", "content": read, "number": docN, "start_line": start_line})
-                opts = {"option_string": ""}
+                content = s["read"]
+                if s["docN"] > 1:
+                    content = "\n" + content
+                s["chunks"].append(self._make_doc_chunk(content, s["docN"], start_line))
+                s["opts"] = {"option_string": ""}
                 start_line = self.lineNo
-                read = ""
-                docN += 1
+                s["read"] = ""
+                s["docN"] += 1
 
-            read += line + "\n"
+            s["read"] += line + "\n"
             self.count_emptylines(line)
 
-        # Handle the last chunk
-        if self.state == "code":
-            chunks.append({"type": "code", "content": "\n" + read.rstrip(),
-                           "number": codeN, "options": opts, "start_line": start_line})
-        if self.state == "doc":
-            chunks.append({"type": "doc", "content": read, "number": docN, "start_line": start_line})
-        self.parsed = chunks
+        self._finalize_parse(s["chunks"], s["read"], s["opts"], s["codeN"], s["docN"], start_line)
 
     def getoptions(self, line):
-        # Aliases for False and True to conform with Sweave syntax
-        FALSE = False
-        TRUE = True
-        # Parse options from chunk to a dictionary
         optstring = re.sub(self.opt_start, "", line, 1)
-        #optstring = opt.replace('#+', '', 1).strip()
-        if optstring == "":
-            return {"option_string": ""}
-        # First option can be a name/label
-        if optstring.split(',')[0].find('=') == -1:
-            splitted = optstring.split(',')
-            splitted[0] = 'name = "%s"' % splitted[0]
-            optstring = ','.join(splitted)
+        return _parse_option_string(optstring)
 
-        opt_scope = {}
-        exec("chunkoptions =  dict(" + optstring + ")", opt_scope)
-        chunkoptions = opt_scope["chunkoptions"]
-        chunkoptions["option_string"] = optstring
-        # Update the defaults
 
-        if 'label' in chunkoptions:
-            chunkoptions['name'] = chunkoptions['label']
-
-        return chunkoptions
-
-class PwebNBReader(object):
+class PwebNBReader(PwebReaderBase):
     """Read IPython notebooks"""
 
     def __init__(self, file=None, string=None):
         self.source = file
         self.parsed = []
-        self.NB = json.loads(io.open(file, encoding='utf-8').read())
+        if file is None:
+            raise ValueError("PwebNBReader requires a file path")
+        with io.open(file, encoding="utf-8") as f:
+            self.NB = json.loads(f.read())
 
     def parse(self):
         docN = 1
         codeN = 1
-        doc = self.NB['worksheets'][0]['cells']
+        doc = self.NB["worksheets"][0]["cells"]
 
         for cell in doc:
-            if cell['cell_type'] == "code":
+            if cell["cell_type"] == "code":
                 self.parsed.append(
-                    {'type': "code", "content": "\n" + "".join(cell['input']), "options": {}, "number": codeN})
+                    {"type": "code", "content": "\n" + "".join(cell["input"]), "options": {}, "number": codeN})
                 codeN += 1
             else:
                 self.parsed.append(
-                    {'type': "doc", "content": "\n" + "".join(cell['source']), "options": {}, "number": docN})
+                    {"type": "doc", "content": "\n" + "".join(cell["source"]), "options": {}, "number": docN})
                 docN += 1
-
-    def getparsed(self):
-        return copy.deepcopy(self.parsed)
 
 
 class PwebReaders(object):
     """Lists available input formats"""
-    formats = {'noweb': {'class': PwebReader,
-                         'description': 'Noweb document'},
-               'script': {'class': PwebScriptReader,
-                          'description': 'Python script with rogyxen markup'},
-               'markdown': {'class': PwebMarkdownReader,
-                            'description': 'Markdown document'},
-               'notebook': {'class': PwebNBReader,
-                            'description': 'IPython notebook'}}
+    formats = {"noweb": {"class": PwebReader,
+                         "description": "Noweb document"},
+               "script": {"class": PwebScriptReader,
+                          "description": "Python script with roxygen markup"},
+               "markdown": {"class": PwebMarkdownReader,
+                            "description": "Markdown document"},
+               "notebook": {"class": PwebNBReader,
+                            "description": "IPython notebook"}}
+
+    # Explicit extension-to-reader mapping for robust guessing
+    _extension_map = {
+        ".pmd": "markdown",
+        ".mdw": "noweb",
+        ".texw": "noweb",
+        ".rstw": "noweb",
+        ".htmlw": "noweb",
+        ".pnw": "noweb",
+        ".ipynb": "notebook",
+    }
 
     @classmethod
     def guess_reader(cls, filename):
@@ -308,19 +323,17 @@ class PwebReaders(object):
         _, ext = os.path.splitext(filename)
         ext = ext.lower()
 
-        if ext.endswith("w"):
-            return cls.get_reader('noweb')
-        if'md' in ext:
-            return cls.get_reader('markdown')
+        if ext in cls._extension_map:
+            return cls.get_reader(cls._extension_map[ext])
 
-        # Script reader is the default, because in should be
-        # able to read .py, *.jl, .R etc Jupyter supported formats
-        return cls.get_reader('script')
+        # Script reader is the default, because it should be
+        # able to read .py, .jl, .R etc Jupyter supported formats
+        return cls.get_reader("script")
 
     @classmethod
     def get_reader(cls, informat):
         """Get a reader based on reader name"""
-        return cls.formats[informat]['class']
+        return cls.formats[informat]["class"]
 
     @classmethod
     def shortformats(cls):
@@ -338,7 +351,7 @@ class PwebReaders(object):
     def getformats(cls):
         fmtstring = ""
         for format in sorted(cls.formats):
-            fmtstring += "* %s:\n   %s\n" % (format, cls.formats[format]['description'])
+            fmtstring += "* %s:\n   %s\n" % (format, cls.formats[format]["description"])
         return fmtstring
 
     @classmethod
@@ -348,28 +361,66 @@ class PwebReaders(object):
         print("More info: http://mpastell.com/pweave/ \n")
 
 
-class PwebConvert(object):
-    """Convert from one input format to another"""
+class PwebConverterBase(object):
+    """Base class for format converters"""
 
     def __init__(self, file=None, informat="script", outformat="noweb", pandoc_args=None):
         self.informat = informat
         self.outformat = outformat
-
-        self.doc = PwebReaders.formats[informat]['class'](file)
-
+        self.doc = PwebReaders.formats[informat]["class"](file)
         self.pandoc_args = pandoc_args
         if self.informat == self.outformat:
-            self.basename = re.split("\.+[^\.]+$", file)[0] + "_converted"
+            self.basename = re.split(r"\.+[^\.]+$", file)[0] + "_converted"
         else:
-            self.basename = re.split("\.+[^\.]+$", file)[0]
+            self.basename = re.split(r"\.+[^\.]+$", file)[0]
         self.doc.parse()
+
+    def _run_pandoc(self, content, encoding="utf-8"):
+        """Run pandoc on content if pandoc_args is set. Returns converted content."""
+        if self.pandoc_args is None:
+            return content
+        try:
+            pandoc = Popen(
+                ["pandoc"] + self.pandoc_args.split(),
+                stdin=PIPE, stdout=PIPE
+            )
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                "pandoc not found. Install pandoc to use document conversion."
+            )
+        if isinstance(content, str):
+            content = content.encode(encoding)
+        output = pandoc.communicate(content)[0]
+        if isinstance(output, bytes):
+            output = output.decode(encoding)
+        return output.replace("\r", "") + "\n"
+
+    def format_docchunk(self, content):
+        raise NotImplementedError
+
+    def write(self):
+        file = self.basename + self.ext
+        with open(file, "w") as f:
+            f.write(self.converted)
+        print("Output written to " + file)
+
+    def convert(self):
+        raise NotImplementedError
+
+
+class PwebConvert(PwebConverterBase):
+    """Convert from one input format to another"""
+
+    def __init__(self, file=None, informat="script", outformat="noweb", pandoc_args=None):
+        if outformat == "noweb":
+            self.ext = ".Pnw"
+        elif outformat == "script":
+            self.ext = ".py"
+        super().__init__(file, informat, outformat, pandoc_args)
 
     def format_docchunk(self, content):
         """Format doc chunks for output"""
-        if self.pandoc_args is not None:
-            pandoc = Popen(["pandoc"] + self.pandoc_args.split(), stdin=PIPE, stdout=PIPE)
-            pandoc.stdin.write(content.encode("utf-8"))
-            content = (pandoc.communicate()[0]).decode("utf-8").replace("\r", "") + "\n"
+        content = self._run_pandoc(content)
 
         if self.outformat == "noweb":
             return content
@@ -377,17 +428,6 @@ class PwebConvert(object):
             lines = content.splitlines()
             flines = [("#' " + x) for x in lines]
             return "\n".join(flines)
-
-    def write(self):
-        if self.outformat == "noweb":
-            ext = ".Pnw"
-        if self.outformat == "script":
-            ext = ".py"
-        file = self.basename + ext
-        f = open(file, "w")
-        f.write(self.converted)
-        f.close()
-        print("Output written to " + file)
 
     def convert(self):
         output = []
@@ -407,42 +447,19 @@ class PwebConvert(object):
         self.converted = "\n".join(output)
 
 
-class PwebNBConvert(object):
+class PwebNBConvert(PwebConverterBase):
     """Convert to IPython Notebook"""
 
     def __init__(self, file=None, informat="script", outformat="noweb", pandoc_args=None):
-        self.informat = informat
-        self.outformat = outformat
-        self.ext = '.ipynb'
-
-        self.doc = PwebReaders.formats[informat]['class'](file)
-
-        self.pandoc_args = pandoc_args
-        if self.informat == self.outformat:
-            self.basename = re.split("\.+[^\.]+$", file)[0] + "_converted"
-        else:
-            self.basename = re.split("\.+[^\.]+$", file)[0]
-        self.doc.parse()
+        self.ext = ".ipynb"
+        super().__init__(file, informat, outformat, pandoc_args)
 
     def format_docchunk(self, content):
         """Format doc chunks for output.
 
         If self.pandoc_args is None, the docchunk will not be converted.
         """
-        if self.pandoc_args is not None:
-            pandoc = Popen(["pandoc"] + self.pandoc_args.split(),
-                           stdin=PIPE,
-                           stdout=PIPE)
-            pandoc.stdin.write(content)
-            content = (pandoc.communicate()[0]).replace("\r", "") + "\n"
-        return content
-
-    def write(self):
-        file = self.basename + self.ext
-        f = open(file, "w")
-        f.write(self.converted)
-        f.close()
-        print("Output written to " + file)
+        return self._run_pandoc(content)
 
     def convert(self):
         from nbformat.v3 import (new_notebook, new_worksheet,
@@ -454,15 +471,15 @@ class PwebNBConvert(object):
             if chunk["type"] == "doc":
                 # TODO: this relies on pandoc converting into
                 # markdown
-                fmt = u'markdown'
-                doc = self.format_docchunk(chunk['content'])
+                fmt = u"markdown"
+                doc = self.format_docchunk(chunk["content"])
                 ws.cells.append(new_text_cell(fmt, source=doc))
             if chunk["type"] == "code":
-                lang = u'python'
-                code = chunk['content']
+                lang = u"python"
+                code = chunk["content"]
                 ws.cells.append(new_code_cell(input=code, language=lang))
 
-        NB = new_notebook(name='Pweaved ipython notebook',
+        NB = new_notebook(name="Pweaved ipython notebook",
                           worksheets=[ws])
 
         self.converted = writes_json(NB)
@@ -470,17 +487,17 @@ class PwebNBConvert(object):
 
 class PwebConverters(object):
     """Lists available input / output formats"""
-    formats = {'noweb': {'class': PwebConvert,
-                         'description': 'Noweb document'},
-               'script': {'class': PwebConvert,
-                          'description': 'Script format'},
-               'notebook': {'class': PwebNBConvert,
-                            'description': 'IPython notebook'}}
+    formats = {"noweb": {"class": PwebConvert,
+                         "description": "Noweb document"},
+               "script": {"class": PwebConvert,
+                          "description": "Script format"},
+               "notebook": {"class": PwebNBConvert,
+                            "description": "IPython notebook"}}
 
     @classmethod
     def shortformats(cls):
         fmtstring = ""
-        names = cls.formats.keys()
+        names = list(cls.formats.keys())
         n = len(names)
         for i in range(n):
             fmtstring += " %s" % (names[i])
@@ -493,7 +510,7 @@ class PwebConverters(object):
     def getformats(cls):
         fmtstring = ""
         for format in sorted(cls.formats):
-            fmtstring += "* %s:\n   %s\n" % (format, cls.formats[format]['description'])
+            fmtstring += "* %s:\n   %s\n" % (format, cls.formats[format]["description"])
         return fmtstring
 
     @classmethod

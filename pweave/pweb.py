@@ -1,12 +1,11 @@
 import sys
 import os
-import re
 import copy
 import io
 
 from .readers import PwebReaders
-from . formatters import PwebFormats
-from . processors import PwebProcessors
+from .formatters import PwebFormats
+from .processors import PwebProcessors
 from jupyter_client import kernelspec
 
 from .mimetypes import MimeTypes
@@ -204,8 +203,7 @@ class Pweb(object):
                 x['content'] = x['content'].replace("\n", "\n    ")
                 x['content'] = "".join([main, x['content']])
         code = [x['content'] for x in code]
-        f = open(target, 'w')
-        f.write('\n'.join(code) + "\n")
-        f.close()
+        with open(target, 'w') as f:
+            f.write('\n'.join(code) + "\n")
         print('Tangled code from {src} to {dst}'.format(src=self.source,
                                                               dst=target))
