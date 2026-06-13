@@ -1,0 +1,9 @@
+[
+  {
+    "name": "pweave-code-quality",
+    "query": "请对 Pweave 这个 Python 文学编程工具做全面的代码质量提升。先通读 pweave/ 下的所有模块和 tests/ 目录下的测试文件，全面理解项目架构后再动手。直接在终端中编辑文件。\n\n第一个任务，重构读者类家族。目前 PwebReader 和 PwebScriptReader 各自实现了几乎一样的 parse 流程和 getoptions 方法，其中有大量重复的逻辑。请把公共的解析逻辑提取到一个共享的基类或工具函数中，让这两个读者类只维护自己独有的正则匹配逻辑。改动后必须确保现有的 reader 测试仍然通过。\n\n第二个任务，改善整个项目中所有错误处理的粒度和一致性。scripts.py 里多个 CLI 入口函数使用 try/except IndexError 来获取命令行参数，这种方式不够明确。readers.py 的 read_file_or_url 函数中异常捕获太宽泛。请把这些地方改成更精确的错误处理，让用户得到清晰的错误信息而非静默失败。\n\n第三个任务，更新持续集成配置。目前的 .travis.yml 只针对 Python 3.5 和 3.6，而且使用的是已经被废弃的 miniconda 安装方式。请将它更新为使用 GitHub Actions，支持至少 Python 3.8 到 3.11 的矩阵测试，同时配置好依赖安装和测试执行步骤。更新 setup.py 中的 Python 版本声明以匹配现代版本。\n\n第四个任务，为当前测试覆盖不足的功能添加测试。重点关注 PwebMarkdownReader 的解析正确性、PwebNBReader 对 notebook 的读取逻辑，以及格式转换功能的端到端测试。测试用例应该同时覆盖正常情况和边界情况，比如空文件、只有文档块的输入、只有代码块的输入等场景。\n\n第五个任务，修复代码中所有 lint 和风格问题。查看所有文件中的 import 语句，修复像 from . formatters 这样多余空格的写法。检查所有使用 except: 的地方，确保不会因为宽泛的异常捕获而掩盖真正的错误。统一所有字符串引用的风格，修复发现的任何拼写错误和未使用的导入。\n\n第六个任务，为 formatter 系统添加对更多 mime 类型的原生支持。目前 base.py 的 mime_extensions 只支持三种格式，render_jupyter_output 方法对 application/javascript 做了硬编码处理。请抽象出一个可扩展的 mime 类型处理机制，让新输出格式的添加更加便捷。同时确保 bokeh 输出在适用的 formatter 中能被正确处理。\n\n第七个任务，审查 PwebProcessorBase 中 _runcode 方法的职责划分。这个方法同时处理了文档块和代码块的执行逻辑、source 文件预加载、不完整块缓存、term 模式的多块返回、以及图片保存等多个关注点。请把这个方法拆分成更小更专注的步骤函数，同时保持对外接口不变。改动后运行现有测试确保没有回退。\n\n第八个任务，审查 readers.py 中的类型判断和格式引导逻辑。PwebReaders.guess_reader 中的扩展名判断逻辑比较脆弱，使用了子串匹配而非精确的后缀匹配。PwebFormats.guessFromExtension 的逻辑同样存在类似问题。请把它们改成更健壮的方式，同时确保所有注册的格式都能被正确识别。PwebConvert 和 PwebNBConvert 之间的重复代码也可以通过提取公共基类来清理。",
+    "task_type": "refactor-maintenance",
+    "domain": "devtools_test",
+    "language": "python"
+  }
+]
